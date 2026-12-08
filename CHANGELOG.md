@@ -2,6 +2,14 @@
 
 All notable changes to `keep-ram-clean` will be documented in this file.
 
+## [2.3.4] - Unreleased
+
+### Fixed
+
+- A second daemon can no longer replace the running daemon’s state in the same runtime directory.
+- Settings changes preserve existing directory permissions and report whether a reload was requested, rather than claiming it succeeded.
+- A settings edit only requests a daemon reload when the running daemon reports that same configuration file.
+
 ## [2.3.3] - 2026-11-24
 
 ### Deprecated
