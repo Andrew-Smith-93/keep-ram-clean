@@ -36,7 +36,8 @@ docker run --rm --platform linux/amd64 --network=none --cap-drop=ALL \
       dpkg-deb -x /out/*.deb "$extracted"
       expected="$(dpkg-parsechangelog -SVersion)"
       test "$("$extracted/usr/bin/keep-ram-clean" --version)" = "keep-ram-clean ${expected%-*}"
-      printf "Verified extracted binary --version: keep-ram-clean %s\n" "${expected%-*}"'
+      printf "Verified extracted binary --version: keep-ram-clean %s\n" "${expected%-*}"
+      scripts/smoke-daemon-reload.sh "$extracted/usr/bin/keep-ram-clean"'
 mkdir -p "$out"
 cp "$work/out/"* "$out/"
 printf 'Verified committed source %s in %s\n' "$rev" "$out"

@@ -130,6 +130,27 @@ fn ensure_secure_runtime_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// Keep this file in place so all invocations lock the same inode. The kernel
+// releases the lock when the daemon exits, even after an unclean shutdown.
+fn lock_daemon_runtime(dir: &Path) -> io::Result<File> {
+    ensure_secure_runtime_dir(dir)?;
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(dir.join("daemon.lock"))?;
+    let meta = lock.metadata()?;
+    if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "untrusted daemon lock file"));
+    }
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(lock)
+}
+
 fn atomic_write_text(dir: &Path, filename: &str, content: &str, mode: u32) -> io::Result<()> {
     let pid = std::process::id();
     let nanos = SystemTime::now()
@@ -232,7 +253,11 @@ impl RamCleanDaemon {
         runtime_dir: Option<PathBuf>,
         dry_run: bool,
     ) -> Self {
-        let cfg_path = config_path.or_else(|| config.source_path.clone());
+        let cfg_path = config
+            .source_path
+            .clone()
+            .or(config_path)
+            .map(|p| std::path::absolute(&p).unwrap_or(p));
         let engine = TriggerEngine::new(config.clone());
         let pid = std::process::id() as i32;
         Self {
@@ -409,6 +434,23 @@ impl RamCleanDaemon {
     }
 
     pub fn run(mut self) -> i32 {
+        let _runtime_lock = match lock_daemon_runtime(&self.runtime_dir) {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                eprintln!("[ERROR] A keep-ram-clean daemon already holds this runtime lock.");
+                return 1;
+            }
+            Err(e) => {
+                eprintln!("[ERROR] Cannot lock daemon runtime directory: {e}");
+                return 1;
+            }
+        };
+        // A daemon from an older release may not hold a lock yet.
+        if read_daemon_state(Some(&self.runtime_dir)).is_some_and(|state| state.alive) {
+            eprintln!("[ERROR] A keep-ram-clean daemon is already running in this runtime directory.");
+            return 1;
+        }
+
         // Best-effort mlockall when root so the daemon stays resident under severe thrashing
         if is_root() {
             unsafe {
@@ -572,12 +614,32 @@ pub fn read_daemon_state(runtime_dir: Option<&Path>) -> Option<DaemonState> {
     None
 }
 
-pub fn signal_daemon(sig: i32, sig_name: &str, runtime_dir: Option<&Path>) -> Result<String, String> {
+fn config_paths_match(expected: &Path, active: Option<&str>) -> bool {
+    let Some(active) = active.map(Path::new).filter(|p| p.is_absolute()) else {
+        return false;
+    };
+    let Ok(expected) = fs::canonicalize(crate::config::expand_tilde(expected)) else {
+        return false;
+    };
+    fs::canonicalize(active).is_ok_and(|candidate| candidate == expected)
+}
+
+pub fn signal_daemon(
+    sig: i32,
+    sig_name: &str,
+    runtime_dir: Option<&Path>,
+    expected_config: Option<&Path>,
+) -> Result<String, String> {
     let Some(state) = read_daemon_state(runtime_dir) else {
         return Err("No running keep-ram-clean daemon found.".into());
     };
     if !state.alive {
         return Err("No running keep-ram-clean daemon found.".into());
+    }
+    if let Some(expected) = expected_config {
+        if !config_paths_match(expected, state.config_path.as_deref()) {
+            return Err("Running daemon does not report this configuration file; no signal sent.".into());
+        }
     }
     let pid = state.pid;
     let Some(expected_st) = state.starttime else {
@@ -658,6 +720,38 @@ mod tests {
         assert!(!st2.alive);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_lock_rejects_overlap_and_survives_restarts() {
+        let dir = std::env::temp_dir().join(format!("krc-lock-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let first = lock_daemon_runtime(&dir).unwrap();
+        assert_eq!(
+            lock_daemon_runtime(&dir).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let inode = first.metadata().unwrap().ino();
+        drop(first);
+        let second = lock_daemon_runtime(&dir).unwrap();
+        assert_eq!(second.metadata().unwrap().ino(), inode);
+        drop(second);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reload_scope_requires_a_matching_absolute_daemon_config() {
+        let dir = std::env::temp_dir().join(format!("krc-scope-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let first = dir.join("first.toml");
+        let second = dir.join("second.toml");
+        fs::write(&first, "").unwrap();
+        fs::write(&second, "").unwrap();
+        assert!(config_paths_match(&first, first.to_str()));
+        assert!(!config_paths_match(&first, second.to_str()));
+        assert!(!config_paths_match(&first, Some("first.toml")));
+        assert!(!config_paths_match(&first, None));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

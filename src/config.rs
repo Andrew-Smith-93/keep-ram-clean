@@ -3,7 +3,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use regex::Regex;
@@ -806,11 +806,13 @@ pub fn update_config_setting(
         return Err(format!("Validation failed:\n  - {}", errs.join("\n  - ")));
     }
 
-    if let Some(parent) = dest.parent() {
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
         let dir_mode = if root { 0o755 } else { 0o700 };
-        fs::create_dir_all(parent)
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(dir_mode)
+            .create(parent)
             .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(dir_mode));
     }
 
     let file_mode = if root { 0o644 } else { 0o600 };
@@ -1151,6 +1153,18 @@ mod tests {
         assert!(errs.iter().any(|e| e.contains("tmpfs.paths")));
         assert!(errs.iter().any(|e| e.contains("extra_cache_dirs")));
         assert!(errs.iter().any(|e| e.contains("max_load_avg_ratio")));
+    }
+
+    #[test]
+    fn config_set_does_not_change_existing_parent_permissions() {
+        let dir = std::env::temp_dir().join(format!("krc-config-mode-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
+        let file = dir.join("test.toml");
+        update_config_setting(Some(&file), "notify", "false").unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o750);
+        assert!(!load_config(Some(&file)).unwrap().notifications.enabled);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
