@@ -15,7 +15,7 @@ mod watch_tables;
 use std::fs::{self, File};
 use std::io::{IsTerminal, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -895,11 +895,11 @@ fn cmd_status(
                 let msg = match key {
                     b'j' if p.color => { watch_scroll = watch_scroll.saturating_add(1); break; }
                     b'k' if p.color => { watch_scroll = watch_scroll.saturating_sub(1); break; }
-                    b'c' | b'C' => match signal_daemon(libc::SIGUSR1, "SIGUSR1", None) {
+                    b'c' | b'C' => match signal_daemon(libc::SIGUSR1, "SIGUSR1", None, cfg_path.as_deref()) {
                         Ok(m) => Some(format!("⚡ {m}")),
                         Err(e) => Some(format!("✖ {e}")),
                     },
-                    b'r' | b'R' => match signal_daemon(libc::SIGHUP, "SIGHUP", None) {
+                    b'r' | b'R' => match signal_daemon(libc::SIGHUP, "SIGHUP", None, cfg_path.as_deref()) {
                         Ok(m) => {
                             if let Ok(reloaded) = load(cfg_path.as_deref()) {
                                 cfg = reloaded;
@@ -911,10 +911,9 @@ fn cmd_status(
                     b'+' | b'=' => {
                         let next = (cfg.triggers.ram_used_percent + 5.0).min(95.0);
                         match update_config_setting(cfg_path.as_deref(), "ram-percent", &format!("{next:.0}")) {
-                            Ok((_, new_cfg, k, v)) => {
+                            Ok((dest, new_cfg, k, v)) => {
                                 cfg = new_cfg;
-                                let _ = signal_daemon(libc::SIGHUP, "SIGHUP", None);
-                                Some(format!("✔ Updated {k} = {v} & reloaded daemon"))
+                                Some(format!("Saved {k} = {v}. {}", config_reload_note(&dest)))
                             }
                             Err(e) => Some(format!("✖ {e}")),
                         }
@@ -922,10 +921,9 @@ fn cmd_status(
                     b'-' | b'_' => {
                         let next = (cfg.triggers.ram_used_percent - 5.0).max(50.0);
                         match update_config_setting(cfg_path.as_deref(), "ram-percent", &format!("{next:.0}")) {
-                            Ok((_, new_cfg, k, v)) => {
+                            Ok((dest, new_cfg, k, v)) => {
                                 cfg = new_cfg;
-                                let _ = signal_daemon(libc::SIGHUP, "SIGHUP", None);
-                                Some(format!("✔ Updated {k} = {v} & reloaded daemon"))
+                                Some(format!("Saved {k} = {v}. {}", config_reload_note(&dest)))
                             }
                             Err(e) => Some(format!("✖ {e}")),
                         }
@@ -933,10 +931,9 @@ fn cmd_status(
                     b'n' | b'N' => {
                         let next = !cfg.notifications.enabled;
                         match update_config_setting(cfg_path.as_deref(), "notify", if next { "true" } else { "false" }) {
-                            Ok((_, new_cfg, k, v)) => {
+                            Ok((dest, new_cfg, k, v)) => {
                                 cfg = new_cfg;
-                                let _ = signal_daemon(libc::SIGHUP, "SIGHUP", None);
-                                Some(format!("✔ Updated {k} = {v} & reloaded daemon"))
+                                Some(format!("Saved {k} = {v}. {}", config_reload_note(&dest)))
                             }
                             Err(e) => Some(format!("✖ {e}")),
                         }
@@ -951,6 +948,13 @@ fn cmd_status(
         }
     }
     0
+}
+
+fn config_reload_note(dest: &Path) -> String {
+    match signal_daemon(libc::SIGHUP, "SIGHUP", None, Some(dest)) {
+        Ok(msg) => format!("{msg} Reload requested, not yet confirmed."),
+        Err(e) => format!("Daemon reload not requested: {e}"),
+    }
 }
 
 fn cmd_config(cfg_path: Option<PathBuf>, action: ConfigAction) -> i32 {
@@ -1011,13 +1015,7 @@ fn cmd_config(cfg_path: Option<PathBuf>, action: ConfigAction) -> i32 {
                         p.nc,
                         dest.display()
                     );
-                    match signal_daemon(libc::SIGHUP, "SIGHUP", None) {
-                        Ok(msg) => println!("{}✔{} {msg}", p.green, p.nc),
-                        Err(_) => println!(
-                            "{}ℹ{} Daemon not running; setting will apply on next start.",
-                            p.dim, p.nc
-                        ),
-                    }
+                    println!("{}", config_reload_note(&dest));
                     0
                 }
                 Err(e) => {
@@ -1166,7 +1164,7 @@ fn main() -> ExitCode {
         Commands::Config { action } => cmd_config(cli.config, action),
         Commands::Doctor { json } => cmd_doctor(cli.config, json),
         Commands::InitConfig { output, force } => cmd_init_config(output, force),
-        Commands::Reload => match signal_daemon(libc::SIGHUP, "SIGHUP", None) {
+        Commands::Reload => match signal_daemon(libc::SIGHUP, "SIGHUP", None, cli.config.as_deref()) {
             Ok(msg) => {
                 println!("{msg}");
                 0
@@ -1176,7 +1174,7 @@ fn main() -> ExitCode {
                 1
             }
         },
-        Commands::Trigger => match signal_daemon(libc::SIGUSR1, "SIGUSR1", None) {
+        Commands::Trigger => match signal_daemon(libc::SIGUSR1, "SIGUSR1", None, cli.config.as_deref()) {
             Ok(msg) => {
                 println!("{msg}");
                 0

@@ -1,3 +1,11 @@
+keep-ram-clean (2.3.4-1) UNRELEASED; urgency=medium
+
+  * Keep a single daemon per runtime directory and report reload requests
+    without claiming the configuration has already been applied.
+  * Preserve existing permissions on configuration parent directories.
+
+ -- Andrew Smith <andrewsmith.independent@gmail.com>  Tue, 08 Dec 2026 04:00:00 +0000
+
 keep-ram-clean (2.3.3-1) UNRELEASED; urgency=medium
 
   * Document the standalone pressure-watch command as deprecated without

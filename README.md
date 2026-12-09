@@ -206,7 +206,7 @@ this trigger) can make the floor trigger sooner.
 # Check live RAM, PSI, swap, tmpfs, auto-clean activity, and daemon status
 keep-ram-clean status [--top N] [--watch] [--interval SECS] [--json]
 
-# View or change auto-clean trigger & notification settings (auto-reloads daemon)
+# View or change auto-clean trigger & notification settings
 keep-ram-clean config show
 keep-ram-clean config set ram-percent 75
 keep-ram-clean config set notify true
@@ -282,6 +282,10 @@ and [cgroup v2 memory.reclaim](https://docs.kernel.org/admin-guide/cgroup-v2.htm
 Saving in Watch writes the file but does not signal the daemon. Even if Watch
 and the daemon report the same config path, a daemon can still be using values
 from an earlier successful load. A failed reload leaves the previous values in use.
+The `config set` command and Watch quick keys request a reload only when the
+daemon reports the file that was saved. A reload request does not confirm that
+the daemon accepted the new settings. Only one daemon can use a runtime directory
+at a time.
 
 ---
 
